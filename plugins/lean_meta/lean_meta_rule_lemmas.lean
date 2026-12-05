@@ -40,9 +40,6 @@ by
     premiseTermList_has_bool_type s premises hsTy hsTrans
   cases r with
 $EO_RULE_LEMMA_STEP_CASES$
-  -- Every rule unsupported by plain `step` reduces definitionally to `Stuck`.
-  | _ =>
-      exact False.elim (hProg rfl)
 
 /-
 Central expansion point for `step_pop` rules.
@@ -80,6 +77,3 @@ by
     premiseTermList_has_typeof_bool root premises hsRootTy
   cases r with
 $EO_RULE_LEMMA_STEP_POP_CASES$
-  -- Every rule unsupported by `step_pop` reduces definitionally to `Stuck`.
-  | _ =>
-      exact False.elim (hProg rfl)

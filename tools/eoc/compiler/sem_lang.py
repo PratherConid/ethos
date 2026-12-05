@@ -851,6 +851,36 @@ def rule_args(blocks):
   return out
 
 
+def rule_groups(blocks):
+  """Which datatype of rules each proof rule that says :group is given to, as
+  the name of the rule and of its group, in the order the set says them.
+
+  The lean-meta stage reads these (see render_lean in sem_compile.py) and,
+  when a set names any, gives each group a datatype of its own, named as the
+  group, and the datatype of rules one constructor of each group instead of
+  one of each rule. Matching on a rule then splits two ways, by group and then
+  within one, rather than once over every rule of the calculus. A group is a
+  Lean name, so it is checked to be one; which rules there are is the
+  signature's, so a rule named here that the signature leaves out is passed
+  over by that stage rather than refused here.
+  """
+  out = []
+  for b in blocks:
+    for e in b.entries():
+      if not (isinstance(e, Symbol) and e.has('group')):
+        continue
+      if e.has('exclude'):
+        die('%s: a rule that says :exclude is not compiled, so it is in no '
+            'group' % e.name)
+      v = e.get('group')
+      if v.kind != 'sym' or not re.fullmatch(r'[A-Z][A-Za-z0-9_]*', v.val):
+        die('%s: :group is the name of a datatype of rules, an identifier '
+            'starting with a capital letter, e.g. :group RlSAT; got %s'
+            % (e.name, v.raw))
+      out.append((e.name, v.val))
+  return out
+
+
 def counts(blocks):
   """How much of each thing a set holds, for a run to say what it compiled."""
   out = collections.Counter()
@@ -860,7 +890,7 @@ def counts(blocks):
         out['programs'] += 1
         continue
       out[e.decls.noun + 's'] += 1
-      for a in ('exclude', 'lean', 'args'):
+      for a in ('exclude', 'lean', 'args', 'group'):
         if e.has(a):
           out[a] += 1
       if e.has('keep') or e.decls.keep:
@@ -1598,10 +1628,12 @@ class Symbol(Entry):
       # What it says may reach a file other than the definitions one -- the
       # Lean text of a method does, and so does what it says to a stage other
       # than the model, and what a rule asks of its arguments, which the head
-      # of the file says, see rule_args; what says nothing at all is an error.
+      # of the file says, see rule_args, and the group of a rule, which the
+      # Lean the lean-meta stage is given says, see rule_groups; what says
+      # nothing at all is an error.
       if not model:
         return ''
-      if (self.has('lean') or self.has('args')
+      if (self.has('lean') or self.has('args') or self.has('group')
           or any(self.says_at(st) for st in OTHER_STAGES)):
         return ''
       die('%s: says nothing, so nothing is written for it' % self.name)

@@ -78,9 +78,7 @@ deriving Repr, Inhabited
 
 /-
 -/
-inductive CRule : Type where
 $LEAN_CHECKER_RULE_DEF$
-deriving Repr, Inhabited
 
 /-
 -/

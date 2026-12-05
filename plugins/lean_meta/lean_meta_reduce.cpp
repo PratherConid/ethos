@@ -180,6 +180,29 @@ void LeanMetaReduce::readTerminationClauses(const std::string& path)
       {
         d_ordered.insert(line.substr(11));
       }
+      else if (line.compare(0, 14, "-- rule-group ") == 0)
+      {
+        std::stringstream ls(line.substr(14));
+        std::string group, rule;
+        ls >> group;
+        if (std::find(d_ruleGroupOrder.begin(), d_ruleGroupOrder.end(), group)
+            == d_ruleGroupOrder.end())
+        {
+          d_ruleGroupOrder.push_back(group);
+        }
+        while (ls >> rule)
+        {
+          std::map<std::string, std::string>::const_iterator it =
+              d_ruleGroupOf.find(rule);
+          if (it != d_ruleGroupOf.end() && it->second != group)
+          {
+            EO_FATAL() << "LeanMetaReduce: the rule " << rule << " is in "
+                       << "both the group " << it->second << " and the group "
+                       << group << " in " << path;
+          }
+          d_ruleGroupOf[rule] = group;
+        }
+      }
       else if (line.compare(0, 4, "-- $") == 0)
       {
         std::stringstream ls(line.substr(3));
@@ -1476,6 +1499,9 @@ void LeanMetaReduce::finalizeDecl(const Expr& e)
     return;
   }
   std::stringstream* out = nullptr;
+  // the group of a rule, when the input groups its rules: the datatype its
+  // constructor is of, see printRuleDatatypes
+  std::string ruleGroup;
   // get the meta-kind based on its name
   std::string cnamek;
   MetaKind tk = getMetaKind(d_state, e, cnamek);
@@ -1503,6 +1529,24 @@ void LeanMetaReduce::finalizeDecl(const Expr& e)
   {
     out = &d_ruleDt;
     d_emittedRules.insert(cname);
+    // When the input groups its rules, each is a constructor of the datatype
+    // of its group, and CRule has one constructor of each group; see
+    // printRuleDatatypes. A rule of no group then is one the semantics has
+    // not placed, which is to be noticed rather than guessed at.
+    if (!d_ruleGroupOf.empty())
+    {
+      std::map<std::string, std::string>::const_iterator g =
+          d_ruleGroupOf.find(cname);
+      if (g == d_ruleGroupOf.end())
+      {
+        EO_FATAL() << "LeanMetaReduce: the semantics groups the proof rules, "
+                      "but says no :group of the rule "
+                   << cname;
+      }
+      ruleGroup = g->second;
+      out = &d_ruleGroupDt[ruleGroup];
+      d_ruleGroupCtors[ruleGroup].push_back(cname);
+    }
   }
   else if (tk == MetaKind::CHECKER_CMD)
   {
@@ -1600,6 +1644,10 @@ void LeanMetaReduce::finalizeDecl(const Expr& e)
     // sst.str() << "\" " << termKindToString(tk) << std::endl;
   }
   std::string dtName = embedName;
+  if (!ruleGroup.empty())
+  {
+    dtName = ruleGroup;
+  }
   if (dtName.empty())
   {
     std::stringstream ssk;
@@ -1881,7 +1929,7 @@ void LeanMetaReduce::finalizeChecker()
                         {"$LEAN_EO_MK_STRICT$", printStrictBuilders()},
                         {"$LEAN_DEFS$", d_defs.str()},
                         {"$LEAN_DEFS_TOTAL$", d_defsTotal.str()},
-                        {"$LEAN_CHECKER_RULE_DEF$", d_ruleDt.str()},
+                        {"$LEAN_CHECKER_RULE_DEF$", printRuleDatatypes()},
                         {"$LEAN_CHECKER_CMD_DEF$", d_cmdDt.str()},
                         {"$LEAN_CHECKER_DEFS$", d_eoChecker.str()},
                         {"$LEAN_EO_IS_REFUTATION_DEF$", d_eoIsRef.str()}});
@@ -2473,8 +2521,10 @@ void LeanMetaReduce::finalizeLemmas()
       "plugins/lean_meta/lean_meta_rule_lemmas.lean",
       "plugins/lean_meta/lean_meta_rule_lemmas_gen.lean",
       {{"$EO_RULE_LEMMA_INCLUDE$", d_rlInclude.str()},
-       {"$EO_RULE_LEMMA_STEP_CASES$", d_rlIncludeStep.str()},
-       {"$EO_RULE_LEMMA_STEP_POP_CASES$", d_rlIncludeStepPop.str()}});
+       {"$EO_RULE_LEMMA_STEP_CASES$",
+        printStepCases(d_rlIncludeStep, "plain `step`")},
+       {"$EO_RULE_LEMMA_STEP_POP_CASES$",
+        printStepCases(d_rlIncludeStepPop, "`step_pop`")}});
   Trace("lean-meta") << "Write lean-defs " << outPath << std::endl;
 }
 
@@ -2579,6 +2629,149 @@ void LeanMetaReduce::printStepCase(std::ostream& out,
   //          hATrans hATy hPremisesTrans hPremisesTy hProg
 }
 
+namespace {
+
+/** The text t without the line ends it finishes with. */
+std::string chompLineEnds(std::string t)
+{
+  while (!t.empty() && t.back() == '\n')
+  {
+    t.pop_back();
+  }
+  return t;
+}
+
+}  // namespace
+
+std::string LeanMetaReduce::printStepCases(
+    const std::vector<std::pair<std::string, std::string>>& byRule,
+    const std::string& what) const
+{
+  // the last case: a rule with no case of its own has no proof the step it
+  // names, so the program reduces to Stuck on it, which the step was proven
+  // not to be
+  std::stringstream fallback;
+  fallback << "  -- Every rule unsupported by " << what
+           << " reduces definitionally to `Stuck`." << std::endl
+           << "  | _ =>" << std::endl
+           << "      exact False.elim (hProg rfl)";
+  std::stringstream out;
+  if (d_ruleGroupCtors.empty())
+  {
+    for (const std::pair<std::string, std::string>& c : byRule)
+    {
+      out << c.second;
+    }
+    out << std::endl << fallback.str();
+    return out.str();
+  }
+  std::map<std::string, std::string> caseOf(byRule.begin(), byRule.end());
+  bool everyGroup = true;
+  for (const std::string& g : d_ruleGroupOrder)
+  {
+    std::map<std::string, std::vector<std::string>>::const_iterator rules =
+        d_ruleGroupCtors.find(g);
+    if (rules == d_ruleGroupCtors.end())
+    {
+      // a group none of whose rules the signature declares has no
+      // constructor of CRule, so nothing is left for a last case
+      continue;
+    }
+    std::stringstream inner;
+    bool everyRule = true;
+    for (const std::string& r : rules->second)
+    {
+      std::map<std::string, std::string>::const_iterator c = caseOf.find(r);
+      if (c == caseOf.end())
+      {
+        everyRule = false;
+        continue;
+      }
+      // the case as printStepCase wrote it, one level further in
+      std::istringstream lines(c->second);
+      std::string line;
+      while (std::getline(lines, line))
+      {
+        inner << (line.empty() ? "" : "    ") << line << std::endl;
+      }
+    }
+    if (inner.str().empty())
+    {
+      everyGroup = false;
+      continue;
+    }
+    out << "  | " << g << " r =>" << std::endl;
+    out << "      cases r with" << std::endl;
+    out << inner.str();
+    if (!everyRule)
+    {
+      out << "      | _ =>" << std::endl;
+      out << "          exact False.elim (hProg rfl)" << std::endl;
+    }
+  }
+  if (!everyGroup)
+  {
+    out << std::endl << fallback.str();
+  }
+  return chompLineEnds(out.str());
+}
+
+std::string LeanMetaReduce::printRuleDatatypes() const
+{
+  std::stringstream out;
+  if (d_ruleGroupCtors.empty())
+  {
+    out << "inductive CRule : Type where" << std::endl
+        << d_ruleDt.str() << std::endl
+        << "deriving Repr, Inhabited";
+    return out.str();
+  }
+  std::vector<std::string> groups;
+  for (const std::string& g : d_ruleGroupOrder)
+  {
+    std::map<std::string, std::stringstream>::const_iterator dt =
+        d_ruleGroupDt.find(g);
+    if (dt == d_ruleGroupDt.end())
+    {
+      continue;
+    }
+    groups.push_back(g);
+    out << "inductive " << g << " : Type where" << std::endl
+        << dt->second.str() << "deriving Repr, Inhabited" << std::endl
+        << std::endl;
+  }
+  out << "/-" << std::endl
+      << "The proof rules: one constructor of each group of them above, so "
+         "that a"
+      << std::endl
+      << "match on a rule splits by its group and then within it, rather than"
+      << std::endl
+      << "once over every rule of the calculus." << std::endl
+      << "-/" << std::endl;
+  out << "inductive CRule : Type where" << std::endl;
+  for (const std::string& g : groups)
+  {
+    out << "  | " << g << " : " << g << " -> CRule" << std::endl;
+  }
+  out << "deriving Repr, Inhabited" << std::endl << std::endl;
+  out << "/-" << std::endl
+      << "Each rule as a rule of CRule. It is matched on as the constructor of"
+      << std::endl
+      << "CRule it stands for, so that a rule is written CRule.r whatever its "
+         "group."
+      << std::endl
+      << "-/" << std::endl;
+  for (const std::string& g : groups)
+  {
+    for (const std::string& r : d_ruleGroupCtors.find(g)->second)
+    {
+      out << "@[match_pattern] abbrev CRule." << r << " : CRule := CRule." << g
+          << " " << g << "." << r << std::endl;
+    }
+  }
+  return chompLineEnds(out.str());
+}
+
 bool LeanMetaReduce::echo(const std::string& msg)
 {
   if (msg.compare(0, 15, "lean-parser-op ") == 0)
@@ -2643,13 +2836,16 @@ bool LeanMetaReduce::echo(const std::string& msg)
           std::toupper(static_cast<unsigned char>(fileName[0])));
       d_rlInclude << "import $EO_CALC$.Proofs.Rules." << fileName << std::endl;
       // TODO: don't hardcode this
+      std::stringstream stepCase;
       if (prule == "scope")
       {
-        printStepCase(d_rlIncludeStepPop, prule, true);
+        printStepCase(stepCase, prule, true);
+        d_rlIncludeStepPop.emplace_back(prule, stepCase.str());
       }
       else
       {
-        printStepCase(d_rlIncludeStep, prule, false);
+        printStepCase(stepCase, prule, false);
+        d_rlIncludeStep.emplace_back(prule, stepCase.str());
       }
     }
     else

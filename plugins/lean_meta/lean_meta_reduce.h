@@ -252,6 +252,26 @@ class LeanMetaReduce : public MetaReducePlugin
   std::string getEmbedName(const Expr& oApp, MetaKind ctx = MetaKind::EUNOIA);
   /** Print one checker step include case. */
   void printStepCase(std::ostream& out, const std::string& str, bool isPop);
+  /**
+   * The step include cases of every rule, for the expansion point of
+   * Proofs/RuleLemmas.lean that cases on a rule: those of byRule, each rule
+   * with its case as printStepCase wrote it, and a last case for every
+   * rule that has none, which reduces to Stuck. Without groups that is one
+   * case to a rule; with them, one to a group that has a case, each casing
+   * on the rules of its group in turn. A last case is written only where
+   * some rule is left for it, since Lean refuses one that is not; what is
+   * the step the comment above it names.
+   */
+  std::string printStepCases(
+      const std::vector<std::pair<std::string, std::string>>& byRule,
+      const std::string& what) const;
+  /**
+   * The definition of the datatype of rules: CRule with one constructor of
+   * each rule, or, when the input's semantics groups its rules, one datatype
+   * of each group, CRule with one constructor of each, and an abbreviation
+   * CRule.r of each rule r that may be matched on as its constructor was.
+   */
+  std::string printRuleDatatypes() const;
   /** Return true if c can be printed as an atomic Eunoia term. */
   bool isAtomicEo(const Expr& c, const std::string& cname, size_t& uarity);
   /** Return true if c can be printed as an atomic SMT term. */
@@ -264,9 +284,11 @@ class LeanMetaReduce : public MetaReducePlugin
    *
    * A block runs from a line naming one or more programs, written
    * `-- $name ...`, to the next such line; what lies between is the clause.
-   * A line `-- ordered Name` instead puts the datatype Name in d_ordered. The
-   * files read are generated from what a semantics configuration says under
-   * :lean and :ordered, see tools/eoc/out/smt_termination.lean.
+   * A line `-- ordered Name` instead puts the datatype Name in d_ordered, and
+   * a line `-- rule-group Group r1 ... rn` puts the rules r1 ... rn in the
+   * group Group, see d_ruleGroupOf. The files read are generated from what a
+   * semantics configuration says under :lean, :ordered and :group, see
+   * tools/eoc/out/smt_termination.lean.
    */
   void readTerminationClauses(const std::string& path);
   /** The scope of the module the text written to os comes out in. */
@@ -409,12 +431,23 @@ class LeanMetaReduce : public MetaReducePlugin
   std::stringstream d_cmdDt;
   /** Checker rule datatype cases. */
   std::stringstream d_ruleDt;
+  /**
+   * The group of each rule the input's semantics groups (by the name of its
+   * constructor), and the groups in the order it first names them. When any
+   * are given, every rule the signature declares has to be in one.
+   */
+  std::map<std::string, std::string> d_ruleGroupOf;
+  std::vector<std::string> d_ruleGroupOrder;
+  /** The constructors of each group, in the order they are declared. */
+  std::map<std::string, std::vector<std::string>> d_ruleGroupCtors;
+  /** The datatype cases of each group, as d_ruleDt is of every rule. */
+  std::map<std::string, std::stringstream> d_ruleGroupDt;
   /** Rule include cases. */
   std::stringstream d_rlInclude;
-  /** Checker step include cases. */
-  std::stringstream d_rlIncludeStep;
-  /** Checker step-pop include cases. */
-  std::stringstream d_rlIncludeStepPop;
+  /** Checker step include cases: each rule with its case, in the order made. */
+  std::vector<std::pair<std::string, std::string>> d_rlIncludeStep;
+  /** Checker step-pop include cases, likewise. */
+  std::vector<std::pair<std::string, std::string>> d_rlIncludeStepPop;
   /** List of program definitions */
   std::vector<Expr> d_progDefs;
   /** Map from each program symbol to its definition. */

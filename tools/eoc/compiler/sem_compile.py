@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import report  # noqa: E402
 import sem_target  # noqa: E402
 from sem_lang import (aggregate_programs, counts,  # noqa: E402
-                      defined_names, die, rule_args,
+                      defined_names, die, rule_args, rule_groups,
                       excludes, lean_clauses, read_config, read_macros,
                       read_text, read_vocabulary, smt_type, write_text)
 
@@ -253,6 +253,15 @@ def render_lean(config):
     if doc:
       out.append('\n'.join(('-- ' + d).rstrip() for d in doc))
     out.append('-- %s\n%s' % (' '.join(names), text))
+  # The groups of the input's proof rules, one line to a group naming the
+  # constructors it holds, in the order the set first says each group; the
+  # lean-meta stage gives each its datatype in that order. A rule is named as
+  # its constructor is, see translation_checks in tools/eoc/driver.py.
+  groups = {}
+  for rule, group in config.rule_groups:
+    groups.setdefault(group, []).append(rule.replace('-', '_'))
+  for group, rules in groups.items():
+    out.append('-- rule-group %s %s' % (group, ' '.join(rules)))
   # The datatypes of the embedding are the target's, so it is the file of the
   # target that says which of them are ordered.
   if config.is_target:
@@ -275,6 +284,7 @@ def summary(config):
   said = ['%d %s' % (c[k], w) for k, w in (('keep', 'kept'),
                                            ('exclude', 'left out'),
                                            ('args', 'with argument kinds'),
+                                           ('group', 'grouped'),
                                            ('lean', 'annotated')) if c[k]]
   return ', '.join(kinds) + ('; ' + ', '.join(said) if said else '')
 
@@ -342,6 +352,9 @@ class Config:
     self.excludes = []
     # What its proof rules ask of their arguments, see rule_args.
     self.rule_args = []
+    # Which datatype of rules each of its proof rules is given to, see
+    # rule_groups.
+    self.rule_groups = []
     self.counts = {}
     # The blocks it writes for the desugar stage, which are rendered beside the
     # ones above and kept here because they go to a file of their own; see
@@ -979,6 +992,7 @@ def compile_config(config, vocab, macros):
   config.clauses = lean_clauses(blocks)
   config.excludes = excludes(blocks)
   config.rule_args = rule_args(blocks)
+  config.rule_groups = rule_groups(blocks)
   config.counts = counts(blocks)
   return out
 
